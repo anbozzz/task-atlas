@@ -1,0 +1,37 @@
+{
+  "manifestVersion": 2,
+  "id": "task-atlas",
+  "name": "任务与产物",
+  "version": "1.3.2",
+  "description": "Browse Orca Runs, Tasks, Sessions, and Bot deliverables. 按 Bot 查看 Task、文档、图片与链接。",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.286"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "task-atlas",
+        "title": "任务与产物",
+        "icon": {
+          "viewBox": "0 0 24 24",
+          "mode": "stroke",
+          "path": "M3 9V5a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v3M3 12h5l2 3h4l2-3h5v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"
+        },
+        "entry": "src/panel.html",
+        "ui": "html"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    }
+  ]
+}
