@@ -11,6 +11,13 @@ export function sessionId(handle) {
   return uuid.test(id) ? id : ''
 }
 
+export async function localClient(cli) {
+  const cliFile=await realpath(cli)
+  const clientPath=path.resolve(path.dirname(cliFile),'../app.asar.unpacked/out/cli/runtime/client.js')
+  const {RuntimeClient}=createRequire(import.meta.url)(clientPath)
+  return new RuntimeClient(undefined,15000,null,null)
+}
+
 function refs(text) {
   const found = new Map()
   function add(label, raw) {
@@ -54,7 +61,7 @@ export async function mentions(session, messages, roots, files) {
   return [...found.values()]
 }
 
-export function sessionReader(orca, read, context, cli) {
+export function sessionReader(orca, read, context, getClient, listChats) {
   let catalog = new Map()
   orca.panels.handle('sessions.list', async () => {
     const {bots,roots,files}=await context()
@@ -70,7 +77,7 @@ export function sessionReader(orca, read, context, cli) {
     }
     for(const bot of bots){
       try {
-        const {chats}=await read('bot','chats','--bot',bot.name,'--all')
+        const {chats}=await listChats(bot)
         for(const c of chats){
           const id=sessionId(c.id)
           if(!id) continue
@@ -98,7 +105,7 @@ export function sessionReader(orca, read, context, cli) {
       s={id,title:place?.title || id,bot:'',project:place?.repo || '',stamp:place?.updatedAt || 0,
         root:roots.find(p=>place?.worktreeId?.endsWith('::'+p)),kind:place?.kind,worktree:place?.worktreeId,pane:place?.paneKey}
       if(bots.some(b=>b.name===place?.workspace)){
-        const {chats}=await read('bot','chats','--bot',place.workspace,'--all').catch(()=>({chats:[]}))
+        const {chats}=await listChats(bots.find(b=>b.name===place.workspace)).catch(()=>({chats:[]}))
         const c=chats.find(chat=>chat.id===id)
         if(c){s.title=c.title;s.bot=place.workspace}
       }
@@ -132,12 +139,9 @@ export function sessionReader(orca, read, context, cli) {
     }
 
     // The installed desktop client routes the same reveal operation Orca uses for existing chats.
-    const cliFile=await realpath(cli)
-    const clientPath=path.resolve(path.dirname(cliFile),'../app.asar.unpacked/out/cli/runtime/client.js')
-    let RuntimeClient
-    try { ({RuntimeClient}=createRequire(import.meta.url)(clientPath)) }
+    let client
+    try { client=await getClient() }
     catch { throw new Error('当前 Orca 版本未提供原生 Session 定位。') }
-    const client=new RuntimeClient(undefined,15000,null,null)
     const {result}=await client.call('agentSession.reveal',{sessionId:session})
     if(!result?.ok || result.sessionId!==session) throw new Error(result?.refusal?.message || 'Orca 无法打开这个 Session。')
     const workspaceId=result.workspaceId

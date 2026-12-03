@@ -1,31 +1,68 @@
 # Task Atlas · 任务与产物
 
-A macOS sidebar plugin for Orca. Browse Runs and Tasks by Bot, find documents, images, and links, and open the original Session.
+Task Atlas is a macOS sidebar plugin for Orca. Browse Tasks by Bot, see what a Run still needs, find deliverables, and reopen the Chat or terminal they came from.
 
-Orca 的 macOS 侧栏插件。按 Bot 查看 Run、Task 和交付物，直接打开关联的 Session。
+在 Orca 右侧栏按 Bot 看 Task、文档、图片和链接。还没派发的 Task 也会出现在 Run 里。可以按标题或 Orca 已索引的正文搜本机 Chat。
 
 ## Install · 安装
 
-Requires **macOS and Orca 1.4.286 or later**. Tested on Orca 1.4.286.
+Use Orca **1.4.286 or later on macOS**. This release was verified on Orca 1.4.287.
 
 ```sh
-orca plugin install anbozzz/task-atlas@v1.3.2
+orca plugin install anbozzz/task-atlas@v1.4.2
 ```
 
-Review the source and permissions in Orca, then follow the command Orca prints to approve installation. Open **任务与产物** from the right sidebar. The plugin follows the current Bot. Select a Run for its full Task list, or filter deliverables by documents and files, images, or links.
+You can also go to **Settings → Plugins → Add plugin → From a Git URL** and paste `https://github.com/anbozzz/task-atlas#v1.4.2`. Review the permissions, confirm installation, then open **任务与产物** in the right sidebar. To update a Git installation, run `orca plugin update anbozzz.task-atlas`.
 
-核对 Orca 显示的来源和权限，按提示确认安装。打开右侧栏「任务与产物」，切换 Bot 即可查看对应的 Task 和交付物。点击 Run 可查看完整清单，包括尚未派发的 Task。
+## Screenshots · 界面
 
-## Session links and deliverables · Session 与交付物
+The screenshots use a fictional knowledge-base project and show the actual plugin panel.
 
-The plugin reads local Orca records, including Tasks that have no Session yet. It also reads optional handoff receipts under `harness-logs/<run_id>/` in your projects. Use the **运作图** button in the panel for a receipt example. When a receipt includes a Session ID, its deliverables can link back to the original Session. File previews use macOS Quick Look.
+| Bot workspace · Bot 工作台 | Run and Task detail · Run 下钻 |
+| --- | --- |
+| [![Task list and deliverable filters](docs/images/workspace.png)](docs/images/workspace.png) | [![Run detail with related Chat and deliverables](docs/images/run.png)](docs/images/run.png) |
 
-Native chat navigation uses an internal desktop interface that may change across Orca versions. If a Session cannot be opened, the panel offers a recent transcript preview when Orca can still read it.
+![Workflow map showing how a Run splits into Tasks and how each Task relates to Sessions and deliverables](docs/images/workflow.png)
+
+## Use it in your project · 接入自己的项目
+
+1. **Select a Bot** to see its Tasks and deliverables. Select a **Run** for the complete Task list. A Chat can exist independently of a Run.
+2. **Open a Task** to see its associated Chat, terminal sessions, and deliverables. **打开 Chat** or **打开 Session** takes you back to the source when Orca can locate it.
+3. **Add a receipt** if you want project files and links listed as formal deliverables. Existing Orca Tasks and Chats are visible without receipts.
+
+在 Orca 已管理的本机工作区里，让负责该 Task 的 Bot 保存一份回执，例如 `harness-logs/run_example/001-s4-builder-receipt-guide.md`。把目录名和 Task ID 换成当前 Orca 里的真实 ID。用 `orca orchestration run-list --json` 和 `orca orchestration task-list --run <run_id> --json` 查找它们。`Session ID` 可从原对话的「Copy Orca Session ID」取得。
+
+```markdown
+# 首次使用指南回执
+
+Bot: 文档
+Task ID: task_example
+Session ID: orca_session_id:9f7c6e11-77b0-4098-8e5b-97c30f6f7c44
+
+## 交付物
+
+- [首次使用指南](docs/getting-started.md)
+- [知识库首页预览](docs/library-preview.png)
+- [团队知识库](https://example.com/library)
+```
+
+文件链接可使用相对工作区根目录的路径。把示例链接换成实际产物，保存后点侧栏右上角刷新。希望从交付跳回原对话时，请填真实 Session ID。回执示例也可从侧栏右上角「运作图」打开。
 
 ## Permissions · 权限
 
-The trusted Node worker runs with your macOS account's access. It reads local Orca records and project receipts. Orca's `workspace:read` capability tracks the active Bot. The plugin uses `workspace:write` when you click **打开 Session**, to show the target workspace. External links open when you click them.
+This trusted Node worker runs with your macOS account's access. It reads local Orca records and project receipts. `workspace:read` tracks the active workspace so the sidebar can follow the Bot. `workspace:write` switches workspaces when you open a Session. File previews use macOS Quick Look.
 
-## License · 许可证
+Chat body search uses Orca's local index. Native Chat navigation uses a desktop interface that may change across Orca versions. When Orca can read the transcript but cannot reopen the Session, the panel offers a recent transcript preview.
 
-[MIT](LICENSE)
+## Development · 开发
+
+```sh
+git clone https://github.com/anbozzz/task-atlas.git
+cd task-atlas
+orca plugin validate .
+orca plugin dev load .
+```
+
+Follow Orca's permission prompt to open the development copy. The panel source is in `src/panel.html` and `src/panel.js`. The local Orca integration starts in `src/worker.mjs`.
+
+[MIT License](LICENSE)

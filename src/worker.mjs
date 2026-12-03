@@ -3,7 +3,7 @@ import { promisify } from 'node:util'
 import os from 'node:os'
 import path from 'node:path'
 import { readdir, readFile, realpath, stat } from 'node:fs/promises'
-import { mentions, sessionId, sessionReader, taskSessions } from './sessions.mjs'
+import { localClient, mentions, sessionId, sessionReader, taskSessions } from './sessions.mjs'
 import { collect, field, within } from './records.mjs'
 
 const exec = promisify(execFile)
@@ -18,19 +18,19 @@ async function read(...args) {
   if (!reply.ok) throw new Error(reply.error?.message || '无法读取 Orca', {cause:reply.error?.code})
   return reply.result
 }
-async function listRuns() {
+async function listRuns(request) {
   const runs = []
   let cursor
   do {
-    const page = await read('orchestration', 'run-list', '--limit', '100', ...(cursor ? ['--cursor', cursor] : []))
-    runs.push(...page.runs)
+    const page = await request('orchestration.runList',{limit:100,cursor},['orchestration','run-list','--full','--limit','100',...(cursor?['--cursor',cursor]:[])])
+    runs.push(...page.runs.map(({id,objective,coordinator_handle,updated_at})=>({id,objective:objective?.slice(0,360)||id,coordinator_handle,updated_at})))
     cursor = page.nextCursor
   } while (cursor)
   return runs
 }
 // The CLI exposes Bot IDs and names; avatar choices live in each local Bot profile.
-async function botProfiles() {
-  const { bots } = await read('bot', 'list')
+async function botProfiles(request) {
+  const { bots } = await request('bots.roster',{},['bot','list'])
   const home = path.join(os.homedir(), '.orca', 'bots')
   const assets = path.resolve(path.dirname(cli), '../app.asar.unpacked/out/renderer/assets')
   const [folders, names] = await Promise.all([
@@ -47,11 +47,11 @@ async function botProfiles() {
       if (file) profiles.set(profile.id, 'data:image/webp;base64,' + (await readFile(path.join(assets,file))).toString('base64'))
     } catch { /* Missing profiles still appear under the CLI name. */ }
   }
-  return bots.map(b => ({name:b.name, folder:paths.get(b.id)||'', avatar:profiles.get(b.id) || ''}))
+  return bots.map(b => ({id:b.id,name:b.name, folder:paths.get(b.id)||'', avatar:profiles.get(b.id) || ''}))
 }
-async function readTasks(run) {
+async function readTasks(request,run) {
     if (!/^run_[\w-]+$/.test(run)) throw new Error('无效的 Run ID')
-    const rows = (await read('orchestration', 'task-list', '--run', run, '--full')).tasks
+    const rows = (await request('orchestration.taskList',{run},['orchestration','task-list','--run',run,'--full'])).tasks
     return rows.map(it => ({
       id: it.id, title: it.task_title || it.display_name || it.id, status: it.status,
       deps: Array.isArray(it.deps) ? it.deps : JSON.parse(it.deps || '[]'),
@@ -60,24 +60,41 @@ async function readTasks(run) {
 }
 
 export default function activate(orca) {
+  let client
+  const getClient=()=>client??=localClient(cli)
+  // Keep the CLI as a compatibility fallback when a packaged client or method changes.
+  async function request(method,params,args){
+    const runtime=await getClient().catch(()=>null)
+    if(runtime){
+      try { return (await runtime.call(method,params)).result }
+      catch(error){if(!['method_not_found','invalid_argument','incompatible_runtime'].includes(error.code))throw error}
+    }
+    return read(...args)
+  }
+  const listChats=bot=>request('bots.chats',{botId:bot.id,all:true},['bot','chats','--bot',bot.name,'--all'])
+  const readLinks=run=>taskSessions((...args)=>request('orchestration.inbox',{run,limit:300},args),run)
   let files = new Map(), localRoots = [], localBots = []
-  let initialized=false, loading
-  async function load() {
-    if (!loading) loading=loadBoard().finally(()=>{loading=null})
+  let snapshot, updatedAt=0, loading
+  async function load({fresh=false}={}) {
+    if(!fresh && snapshot && Date.now()-updatedAt<15000)return snapshot
+    if (!loading) loading=loadBoard().then(data=>{snapshot=data;updatedAt=Date.now();return data}).finally(()=>{loading=null})
     return loading
   }
   const restoreMentions=sessionReader(orca,read,async ()=>{
-    if(!initialized)await load()
+    if(!snapshot)await load()
     return {files,roots:localRoots,bots:localBots}
-  },cli)
+  },getClient,listChats)
   orca.panels.handle('sessions.taskLinks', async ({run}) => {
     if (!/^run_[\w-]+$/.test(run)) throw new Error('无效的 Run')
-    return taskSessions(read,run)
+    return readLinks(run)
   })
   async function loadBoard() {
     let botWarning
-    const [runs, trees, repos, bots] = await Promise.all([
-      listRuns(), read('worktree', 'list', '--limit', '10000'), read('repo', 'list'), botProfiles().catch(()=>{botWarning='本机 Bot 名单暂不可读，已保留项目记录。';return []})
+    const [runs, trees, repos, bots, workspaces, agents] = await Promise.all([
+      listRuns(request), request('worktree.list',{limit:10000},['worktree','list','--limit','10000']),
+      request('repo.list',undefined,['repo','list']), botProfiles(request).catch(()=>{botWarning='本机 Bot 名单暂不可读，已保留项目记录。';return []}),
+      Promise.resolve(orca.host?.call('workspace.list',{})).then(r=>r?.workspaces||[]).catch(()=>[]),
+      request('agent.list',{},['agent','list']).then(r=>r.agents).catch(()=>[])
     ])
     const roots = [...trees.worktrees, ...repos.repos].filter(row => (!row.hostId || row.hostId === 'local') && row.path?.startsWith('/')).map(row => row.path)
     localRoots = [...new Set((await Promise.all(roots.map(r=>realpath(r).catch(()=>null)))).filter(Boolean))].sort((a,b)=>b.length-a.length)
@@ -91,19 +108,22 @@ export default function activate(orca) {
     for (const id of new Set(items.map(item => item.run))) {
       if (!runs.some(run => run.id === id)) runs.push({id, objective: id + '（仅有日志）', logsOnly: true})
     }
-    const sessionBot=new Map(), sessionTitles=new Map(), scope=new Map(), shared=[], sharedFiles=new Map()
-    const [workspaces,agents]=await Promise.all([
-      Promise.resolve(orca.host?.call('workspace.list',{})).then(r=>r?.workspaces||[]).catch(()=>[]),
-      read('agent','list').then(r=>r.agents).catch(()=>[])
-    ])
-    for(const agent of agents)if(agent.orcaSessionId && agent.title)sessionTitles.set(agent.orcaSessionId,agent.title)
+    const sessionBot=new Map(), sessionTitles=new Map(), scope=new Map(), shared=[], sharedFiles=new Map(), chats=new Map()
+    for(const agent of agents){
+      const id=sessionId(agent.orcaSessionId)
+      if(!id || (agent.hostId && agent.hostId!=='local'))continue
+      if(agent.title)sessionTitles.set(id,agent.title)
+      if(agent.kind==='chat')chats.set(id,{id,title:agent.title||agent.workspace||id,project:agent.repo||agent.workspace||'',stamp:agent.updatedAt||0})
+    }
     await Promise.all(bots.map(async bot=>{
       const space=workspaces.find(w=>w.path===bot.folder && (!w.hostId || w.hostId==='local'))
       if(space)scope.set(space.id,bot.name)
-      const {chats}=await read('bot','chats','--bot',bot.name,'--all').catch(()=>({chats:[]}))
-      for(const c of chats){
+      const result=await listChats(bot).catch(()=>({chats:[]}))
+      for(const c of result.chats){
+        if(!sessionId(c.id))continue
         sessionBot.set(c.id,bot.name)
         if(c.title)sessionTitles.set(c.id,c.title)
+        chats.set(c.id,{...chats.get(c.id),id:c.id,bot:bot.name,title:c.title||chats.get(c.id)?.title||'未命名 Chat',stamp:c.lastActivityAt||0})
         if(c.lastSaid){
           const session={id:c.id,bot:bot.name,title:c.title||bot.name+'的会话',project:'',stamp:c.lastActivityAt||0}
           const recent=await mentions(session,[{role:'assistant',text:c.lastSaid}],localRoots,sharedFiles).catch(()=>[])
@@ -122,7 +142,7 @@ export default function activate(orca) {
     for(let start=0;start<activeRuns.length;start+=4){
       const group=activeRuns.slice(start,start+4)
       const pages=await Promise.allSettled(group.map(async r=>{
-        const [rows,mail]=await Promise.all([readTasks(r.id),taskSessions(read,r.id).catch(()=>({bindings:[],dispatchers:[]}))])
+        const [rows,mail]=await Promise.all([readTasks(request,r.id),readLinks(r.id).catch(()=>({bindings:[],dispatchers:[]}))])
         return rows.map(t=>{
           const people=new Set([t.owner].filter(Boolean))
           const records=items.filter(it=>it.run===r.id && it.task===t.id)
@@ -132,7 +152,7 @@ export default function activate(orca) {
             const id=sessionId(it.session)
             if(id && !related.has(id))related.set(id,it.title)
           }
-          const sessions=[...related].map(([id,title])=>({id,title:sessionTitles.get(id)||title,bot:sessionBot.get(id)||''}))
+          const sessions=[...related].map(([id,title])=>({id,title:sessionTitles.get(id)||title,bot:sessionBot.get(id)||'',kind:chats.has(id)?'chat':agents.find(a=>a.orcaSessionId===id)?.kind||''}))
           for(const session of sessions)if(session.bot)people.add(session.bot)
           const coordinator=sessionBot.get(sessionId(r.coordinator_handle))
           const planners=new Set(mail.dispatchers.filter(d=>d.task===t.id).map(d=>sessionBot.get(d.id)).filter(Boolean))
@@ -155,18 +175,35 @@ export default function activate(orca) {
     }
     files = new Map(items.filter(it => it.file && it.available).map(it => [it.id, it]))
     for(const [id,item] of sharedFiles)files.set(id,item)
-    initialized=true
-    return { runs, shared, bots:bots.map(({folder,...bot})=>bot), scope:Object.fromEntries(scope), tasks, warnings, items: items.map(({root, series, ...it}) => it) }
+    return { runs, shared, chats:[...chats.values()].sort((a,b)=>b.stamp-a.stamp), bots:bots.map(({id,folder,...bot})=>bot), scope:Object.fromEntries(scope), tasks, warnings, items: items.map(({root, series, ...it}) => it) }
   }
   orca.panels.handle('board.load', load)
-  orca.panels.handle('board.tasks', ({run})=>readTasks(run))
+  orca.panels.handle('chats.search', async ({query})=>{
+    const term=typeof query==='string'?query.trim().slice(0,240):''
+    if(!term)return {chats:[],limited:false}
+    const result=await read('search','--query='+term,'--scope','conversation','--limit','40')
+    if(!Array.isArray(result.hits))throw new Error('Orca 的正文索引暂不可用。')
+    const chats=[]
+    const catalog=new Map(snapshot?.chats.map(chat=>[chat.id,chat]))
+    for(const hit of result.hits){
+      // A provider's transcript ID cannot be used to open a native Orca Chat.
+      const id=sessionId(hit.structuredSession?.sessionId)
+      if(!id || chats.some(chat=>chat.id===id))continue
+      const known=catalog.get(id)
+      const project=hit.cwd?path.basename(hit.cwd):''
+      chats.push({id,title:known?.title||hit.title||'未命名 Chat',bot:known?.bot||'',project:known?.project||project,
+        stamp:known?.stamp||hit.updatedAt||0,snippet:hit.evidence?.snippet?.slice(0,220)||''})
+    }
+    return {chats,limited:Boolean(result.page?.hasMore || result.truncated?.candidates)}
+  })
+  orca.panels.handle('board.tasks', ({run})=>readTasks(request,run))
   orca.panels.handle('board.gates', async ({run}) => {
     if (!/^run_[\w-]+$/.test(run)) throw new Error('无效的 Run')
-    const { gates } = await read('orchestration','gate-list','--run',run,'--full')
+    const { gates } = await request('orchestration.gateList',{run},['orchestration','gate-list','--run',run,'--full'])
     return gates.filter(g => g.status === 'pending').map(g => ({task:g.task_id || '', question:g.question || ''}))
   })
   orca.panels.handle('board.open', async ({id,session}) => {
-    if(!initialized)await load()
+    if(!snapshot)await load()
     if(!files.has(id) && session)await restoreMentions(session)
     const item = files.get(id)
     if (!item) throw new Error('文件记录已过期，请刷新后重试')
